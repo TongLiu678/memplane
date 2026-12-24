@@ -1,5 +1,7 @@
 # MemPlane
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TongLiu678/memplane/blob/main/benchmarks/colab_phase1_profile.ipynb)
+
 **Memory-Centric Unified Rollout-Train Engine & Profiling Suite for LLM Post-Training**
 
 `MemPlane` reframes long-CoT RL post-training (e.g., GRPO / PPO / DPO) as a **read-mostly, memory-centric workload** rather than forcing dense GPU training layouts onto memory-bound sampling and state management.
@@ -83,6 +85,7 @@ Open `benchmarks/colab_phase1_profile.ipynb` in Google Colab (L4 24GB / A100 40â
 ![fig1_time_breakdown](results/figs/fig1_time_breakdown.png)
 ![fig2_memory_anatomy](results/figs/fig2_memory_anatomy.png)
 ![fig3_write_amp_rw](results/figs/fig3_write_amp_rw.png)
+![fig4_staleness_curve](results/figs/fig4_staleness_curve.png)
 
 See [`results/SUMMARY.md`](results/SUMMARY.md) for the full metrics table.
 

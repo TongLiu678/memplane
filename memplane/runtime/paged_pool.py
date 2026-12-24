@@ -3,8 +3,30 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+
+_GEN_SEQ_MASK = (1 << 64) - 1
+_PrefixIndexKey = tuple[str, int | None]
+
+
+def _validate_kv_epoch(kv_epoch: int | None) -> int | None:
+    if kv_epoch is None:
+        return None
+    if isinstance(kv_epoch, bool) or not isinstance(kv_epoch, int):
+        raise TypeError(f"kv_epoch must be int or None, got {type(kv_epoch).__name__}")
+    if kv_epoch < 0:
+        raise ValueError("kv_epoch must be non-negative")
+    return kv_epoch
+
+
+def _validate_gen_seq(gen_seq: int) -> int:
+    if isinstance(gen_seq, bool) or not isinstance(gen_seq, int):
+        raise TypeError(f"gen_seq must be int, got {type(gen_seq).__name__}")
+    if gen_seq < 0 or gen_seq > _GEN_SEQ_MASK:
+        raise ValueError(f"gen_seq must be in [0, {_GEN_SEQ_MASK}], got {gen_seq}")
+    return gen_seq
 
 
 class PageTier(str, Enum):
@@ -61,6 +83,8 @@ class _PageEntry:
     role: PageRole = PageRole.FREE
     refcount: int = 0
     prefix_key: str | None = None
+    kv_epoch: int | None = None
+    gen_seq: int = 0
 
 
 class UnifiedPagedStatePool:
@@ -68,6 +92,9 @@ class UnifiedPagedStatePool:
 
     Supports:
     - Radix-style shared prompt prefix ref-counting (`alloc_prefix`, `fork_prefix`)
+      with optional/opt-in `kv_epoch` key qualification (Inv-1 / EC-2)
+    - Monotonic 64-bit `gen_seq` incarnation counters for ABA-safe role transitions
+      and releases (Inv-3 / EC-4)
     - Zero-copy role transitions (`KV_GEN` -> `TRAIN_ACTIVATION`) tracking avoided re-prefill bytes
     - Cross-tier page migration with exact transfer byte & emulated latency accounting
     """
@@ -76,10 +103,13 @@ class UnifiedPagedStatePool:
         self,
         tier_configs: dict[PageTier, TierConfig] | None = None,
         page_size_bytes: int = 2 * 1024 * 1024,
+        *,
+        require_kv_epoch: bool = False,
     ) -> None:
         if page_size_bytes <= 0:
             raise ValueError("page_size_bytes must be positive")
         self.page_size_bytes = page_size_bytes
+        self.require_kv_epoch = bool(require_kv_epoch)
         if tier_configs is None:
             tier_configs = {
                 PageTier.HBM: TierConfig(capacity_bytes=256 * 1024 * 1024, bandwidth_gbps=2000.0, latency_us=0.3),
@@ -90,7 +120,8 @@ class UnifiedPagedStatePool:
         self._lock = threading.Lock()
         self._pages: dict[int, _PageEntry] = {}
         self._free_lists: dict[PageTier, list[int]] = {t: [] for t in self.tier_configs}
-        self._prefix_index: dict[str, list[int]] = {}
+        self._prefix_index: dict[_PrefixIndexKey, list[int]] = {}
+        self._next_gen_seq: int = 1
 
         pid = 0
         for tier, cfg in self.tier_configs.items():
@@ -110,10 +141,32 @@ class UnifiedPagedStatePool:
         self.total_hidden_io_us: float = 0.0
         self.total_exposed_stall_us: float = 0.0
 
-    def _alloc_raw_locked(self, count: int, tier: PageTier, role: PageRole) -> list[int]:
+    def _resolve_kv_epoch(self, kv_epoch: int | None, *, required: bool) -> int | None:
+        epoch = _validate_kv_epoch(kv_epoch)
+        if epoch is None and required:
+            raise ValueError("kv_epoch is required when require_kv_epoch=True")
+        return epoch
+
+    def _alloc_gen_seq_locked(self) -> int:
+        if self._next_gen_seq > _GEN_SEQ_MASK:
+            raise OverflowError("64-bit gen_seq counter exhausted")
+        seq = self._next_gen_seq
+        self._next_gen_seq += 1
+        return seq
+
+    def _alloc_raw_locked(
+        self,
+        count: int,
+        tier: PageTier,
+        role: PageRole,
+        *,
+        kv_epoch: int | None = None,
+    ) -> list[int]:
         free = self._free_lists.get(tier, [])
         if len(free) < count:
             raise MemoryError(f"Tier {tier.value} out of pages: need {count}, free {len(free)}")
+        if count > 0 and self._next_gen_seq + count - 1 > _GEN_SEQ_MASK:
+            raise OverflowError("64-bit gen_seq counter exhausted")
         allocated: list[int] = []
         for _ in range(count):
             pid = free.pop()
@@ -121,6 +174,8 @@ class UnifiedPagedStatePool:
             entry.role = role
             entry.refcount = 1
             entry.prefix_key = None
+            entry.kv_epoch = kv_epoch
+            entry.gen_seq = self._alloc_gen_seq_locked()
             allocated.append(pid)
         return allocated
 
@@ -129,54 +184,134 @@ class UnifiedPagedStatePool:
         num_pages: int,
         tier: PageTier = PageTier.HBM,
         role: PageRole = PageRole.KV_GEN,
+        *,
+        kv_epoch: int | None = None,
     ) -> list[int]:
         """Allocate unshared pages on a specific tier."""
+        epoch = self._resolve_kv_epoch(
+            kv_epoch,
+            required=self.require_kv_epoch and role in (PageRole.KV_PREFIX, PageRole.KV_GEN),
+        )
         with self._lock:
-            return self._alloc_raw_locked(num_pages, tier, role)
+            return self._alloc_raw_locked(num_pages, tier, role, kv_epoch=epoch)
 
     def alloc_prefix(
         self,
         prefix_key: str,
         num_pages: int,
         tier: PageTier = PageTier.HBM,
+        *,
+        kv_epoch: int | None = None,
     ) -> list[int]:
-        """Allocate or reuse a shared Radix prefix block."""
+        """Allocate or reuse a shared Radix prefix block.
+
+        Prefixes are indexed by ``(prefix_key, kv_epoch)``. Leaving ``kv_epoch=None``
+        preserves legacy caller behavior when ``require_kv_epoch=False``; passing
+        distinct integer epochs isolates identical ``prefix_key`` strings (Inv-1 / EC-2).
+        """
+        epoch = self._resolve_kv_epoch(kv_epoch, required=self.require_kv_epoch)
+        idx_key: _PrefixIndexKey = (prefix_key, epoch)
         with self._lock:
-            if prefix_key in self._prefix_index:
-                pids = list(self._prefix_index[prefix_key])
+            if idx_key in self._prefix_index:
+                pids = list(self._prefix_index[idx_key])
                 for pid in pids:
                     self._pages[pid].refcount += 1
                 self.prefix_forks += 1
                 return pids
 
-            pids = self._alloc_raw_locked(num_pages, tier, PageRole.KV_PREFIX)
+            pids = self._alloc_raw_locked(num_pages, tier, PageRole.KV_PREFIX, kv_epoch=epoch)
             for pid in pids:
                 self._pages[pid].prefix_key = prefix_key
-            self._prefix_index[prefix_key] = list(pids)
+            self._prefix_index[idx_key] = list(pids)
             return pids
 
-    def fork_prefix(self, prefix_key: str) -> list[int]:
+    def fork_prefix(
+        self,
+        prefix_key: str,
+        *,
+        kv_epoch: int | None = None,
+    ) -> list[int]:
         """Increment ref-count on an existing shared prefix for a new rollout trajectory."""
+        epoch = self._resolve_kv_epoch(kv_epoch, required=self.require_kv_epoch)
+        idx_key: _PrefixIndexKey = (prefix_key, epoch)
         with self._lock:
-            if prefix_key not in self._prefix_index:
-                raise KeyError(f"Prefix key {prefix_key!r} not found")
-            pids = list(self._prefix_index[prefix_key])
+            if idx_key not in self._prefix_index:
+                raise KeyError(f"Prefix key {prefix_key!r} not found (kv_epoch={epoch!r})")
+            pids = list(self._prefix_index[idx_key])
             for pid in pids:
                 self._pages[pid].refcount += 1
             self.prefix_forks += 1
             return pids
 
-    def transition_role(self, page_ids: list[int], new_role: PageRole) -> int:
+    def get_gen_seqs(self, page_ids: Sequence[int]) -> dict[int, int]:
+        """Return a snapshot mapping each ``page_id`` to its current 64-bit ``gen_seq``."""
+        with self._lock:
+            return {pid: self._pages[pid].gen_seq for pid in page_ids}
+
+    def get_page_epochs(self, page_ids: Sequence[int]) -> dict[int, int | None]:
+        """Return a snapshot mapping each ``page_id`` to its ``kv_epoch``."""
+        with self._lock:
+            return {pid: self._pages[pid].kv_epoch for pid in page_ids}
+
+    def transition_role(
+        self,
+        page_ids: list[int],
+        new_role: PageRole,
+        *,
+        requires_grad: bool = False,
+        ref_only: bool = False,
+        prefix_jvp: bool = False,
+        expected_gen_seqs: Mapping[int, int] | None = None,
+        expected_kv_epoch: int | None = None,
+    ) -> int:
         """Zero-copy in-place role transition (e.g., KV_GEN -> TRAIN_ACTIVATION).
 
         Returns bytes spared from re-prefill when transitioning KV pages into training state.
+
+        When transitioning ``KV_PREFIX`` or ``KV_GEN`` pages into ``TRAIN_ACTIVATION`` or
+        ``GRAD_BUFFER`` with ``requires_grad=True``, callers must explicitly opt into a
+        sound mode via ``ref_only=True`` (gradient-free reference pass) or
+        ``prefix_jvp=True`` (prefix K/V Jacobian-vector products recomputed in backward);
+        otherwise ``ValueError`` is raised before mutating any page (CE-1).
+
+        When ``expected_gen_seqs`` is supplied, every page must match its captured 64-bit
+        ``gen_seq`` incarnation counter before any page mutates (Inv-3 / EC-4 ABA guard).
+        When ``expected_kv_epoch`` is supplied, every page must match that ``kv_epoch``.
         """
+        exp_epoch = _validate_kv_epoch(expected_kv_epoch)
         avoided = 0
         with self._lock:
             for pid in page_ids:
                 entry = self._pages[pid]
                 if entry.role == PageRole.FREE:
                     raise ValueError(f"Cannot transition free page {pid}")
+                if expected_gen_seqs is not None:
+                    if pid not in expected_gen_seqs:
+                        raise ValueError(f"Missing expected gen_seq for page {pid}")
+                    exp_seq = _validate_gen_seq(expected_gen_seqs[pid])
+                    if entry.gen_seq != exp_seq:
+                        raise ValueError(
+                            f"ABA generation mismatch for page {pid}: "
+                            f"expected gen_seq={exp_seq}, actual={entry.gen_seq}"
+                        )
+                if exp_epoch is not None and entry.kv_epoch != exp_epoch:
+                    raise ValueError(
+                        f"kv_epoch mismatch for page {pid}: "
+                        f"expected {exp_epoch}, actual {entry.kv_epoch}"
+                    )
+                if (
+                    requires_grad
+                    and not (ref_only or prefix_jvp)
+                    and entry.role in (PageRole.KV_PREFIX, PageRole.KV_GEN)
+                    and new_role in (PageRole.TRAIN_ACTIVATION, PageRole.GRAD_BUFFER)
+                ):
+                    raise ValueError(
+                        f"Refusing zero-copy transition {entry.role.value} -> {new_role.value} "
+                        f"for page {pid} with requires_grad=True: detached_prefix KV pages invert "
+                        "gradients (CE-1); pass ref_only=True or prefix_jvp=True."
+                    )
+            for pid in page_ids:
+                entry = self._pages[pid]
                 if entry.role in (PageRole.KV_PREFIX, PageRole.KV_GEN) and new_role in (
                     PageRole.TRAIN_ACTIVATION,
                     PageRole.GRAD_BUFFER,
@@ -194,8 +329,17 @@ class UnifiedPagedStatePool:
         with self._lock:
             if not page_ids:
                 return (0, 0.0)
-            # Determine pages that actually move
-            moving = [pid for pid in page_ids if self._pages[pid].tier != target_tier]
+            unique_ids: list[int] = []
+            seen: set[int] = set()
+            for pid in page_ids:
+                entry = self._pages[pid]
+                if entry.role == PageRole.FREE:
+                    raise ValueError(f"Cannot migrate free page {pid}")
+                if pid not in seen:
+                    seen.add(pid)
+                    unique_ids.append(pid)
+            # Determine unique pages that actually move
+            moving = [pid for pid in unique_ids if self._pages[pid].tier != target_tier]
             if not moving:
                 return (0, 0.0)
             target_free = self._free_lists[target_tier]
@@ -246,10 +390,43 @@ class UnifiedPagedStatePool:
             self.total_exposed_stall_us += exposed_stall_us
         return (transferred_bytes, io_latency_us, exposed_stall_us)
 
-    def release(self, page_ids: list[int]) -> int:
-        """Decrement ref-count on pages and return those reaching zero to their free lists."""
+    def release(
+        self,
+        page_ids: list[int],
+        *,
+        expected_gen_seqs: Mapping[int, int] | None = None,
+    ) -> int:
+        """Decrement ref-count on pages and return those reaching zero to their free lists.
+
+        When ``expected_gen_seqs`` is supplied, all pages are validated before any ref-count
+        is decremented so a stale handle cannot release a recycled page (Inv-3 / EC-4).
+        Reclaiming a page increments its monotonic 64-bit ``gen_seq``.
+        """
         freed = 0
         with self._lock:
+            if expected_gen_seqs is not None:
+                counts: dict[int, int] = {}
+                for pid in page_ids:
+                    entry = self._pages[pid]
+                    if pid not in expected_gen_seqs:
+                        raise ValueError(f"Missing expected gen_seq for page {pid}")
+                    exp_seq = _validate_gen_seq(expected_gen_seqs[pid])
+                    if entry.gen_seq != exp_seq:
+                        raise ValueError(
+                            f"ABA generation mismatch for page {pid}: "
+                            f"expected gen_seq={exp_seq}, actual={entry.gen_seq}"
+                        )
+                    counts[pid] = counts.get(pid, 0) + 1
+                for pid, dec in counts.items():
+                    if self._pages[pid].refcount < dec:
+                        raise RuntimeError(f"Double free detected on page {pid}")
+            else:
+                counts = {}
+                for pid in page_ids:
+                    counts[pid] = counts.get(pid, 0) + 1
+            pending_frees = sum(1 for pid, dec in counts.items() if self._pages[pid].refcount == dec)
+            if pending_frees > 0 and self._next_gen_seq + pending_frees - 1 > _GEN_SEQ_MASK:
+                raise OverflowError("64-bit gen_seq counter exhausted")
             for pid in page_ids:
                 entry = self._pages[pid]
                 if entry.refcount <= 0:
@@ -257,9 +434,11 @@ class UnifiedPagedStatePool:
                 entry.refcount -= 1
                 if entry.refcount == 0:
                     if entry.prefix_key is not None:
-                        self._prefix_index.pop(entry.prefix_key, None)
+                        self._prefix_index.pop((entry.prefix_key, entry.kv_epoch), None)
                         entry.prefix_key = None
+                    entry.kv_epoch = None
                     entry.role = PageRole.FREE
+                    entry.gen_seq = self._alloc_gen_seq_locked()
                     self._free_lists[entry.tier].append(pid)
                     freed += 1
         return freed
@@ -278,6 +457,8 @@ class UnifiedPagedStatePool:
             }
             return {
                 "page_size_bytes": self.page_size_bytes,
+                "require_kv_epoch": self.require_kv_epoch,
+                "next_gen_seq": self._next_gen_seq,
                 "per_tier": per_tier,
                 "active_prefixes": len(self._prefix_index),
                 "prefix_forks": self.prefix_forks,

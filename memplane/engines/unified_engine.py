@@ -48,6 +48,8 @@ class EngineConfig:
     max_new_tokens: int = 512
     max_staleness: int = 4
     sr_step_size: float | None = 1e-4
+    quantize_moments_8bit: bool = True
+    lazy_moment_threshold: float = 1e-4
     lr: float = 1e-3
     page_size_bytes: int = 2 * 1024 * 1024
     kv_bytes_per_token: int = 57_344
@@ -101,11 +103,13 @@ class MemPlaneUnifiedEngine:
             page_size_bytes=config.page_size_bytes,
         )
 
-        # Module 3: Host-Resident Near-Memory AdamW (with optional Stochastic Rounding)
+        # Module 3: Host-Resident Near-Memory AdamW (with SR, 8-bit moments, lazy sparse updates)
         self.optimizer = NearMemoryAdamW(
             self._flat_params,
             lr=config.lr,
             sr_step_size=config.sr_step_size,
+            quantize_moments_8bit=config.quantize_moments_8bit,
+            lazy_moment_threshold=config.lazy_moment_threshold,
             seed=config.seed,
         )
 
@@ -223,7 +227,7 @@ class MemPlaneUnifiedEngine:
             )
             rw.record_pcie(h2d_bytes=synced_bytes, d2h_bytes=delta_bytes)
             rw.record_host(read_bytes=opt_stats.host_read_bytes, write_bytes=opt_stats.host_write_bytes)
-            logical_delta = max(1, opt_stats.changed_elements * 2)
+            logical_delta = max(1, opt_stats.logical_write_bytes or opt_stats.changed_elements * 4)
             rw.record_write_amp(logical_delta_bytes=logical_delta, physical_write_bytes=opt_stats.host_write_bytes)
 
             timing = timer.to_phase_timing()

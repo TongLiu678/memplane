@@ -614,3 +614,42 @@ def test_phase2_unified_engine_and_sglang_adapter(tmp_path: Path) -> None:
     assert len(loaded) == 4
     report = project_records(loaded)
     assert "memplane_dual_track" in report["projections"]
+
+
+def test_near_memory_adamw_8bit_lazy_reduces_write_amp() -> None:
+    rng = np.random.default_rng(2026)
+    shape = (128, 128)
+    base_p = np.zeros(shape, dtype=np.float32)
+
+    # Realistic sparse/noisy gradient: 5% strong signal, 95% tiny noise below threshold
+    grad = rng.normal(0.0, 2e-4, size=shape).astype(np.float32)
+    mask = rng.random(shape) < 0.05
+    grad[mask] = rng.normal(0.0, 5e-2, size=int(np.sum(mask))).astype(np.float32)
+
+    opt_fp32 = NearMemoryAdamW(
+        {"w": base_p.copy()},
+        lr=1e-3,
+        sr_step_size=1e-4,
+        quantize_moments_8bit=False,
+        lazy_moment_threshold=0.0,
+        seed=0,
+    )
+    opt_8bit_lazy = NearMemoryAdamW(
+        {"w": base_p.copy()},
+        lr=1e-3,
+        sr_step_size=1e-4,
+        quantize_moments_8bit=True,
+        moment_block_size=256,
+        lazy_moment_threshold=2e-3,
+        seed=0,
+    )
+
+    stats_fp32 = opt_fp32.step({"w": grad})
+    stats_lazy = opt_8bit_lazy.step({"w": grad})
+
+    # 8-bit blockwise moments must use < 0.35x the memory of dense FP32 moments
+    assert stats_lazy.state_footprint_bytes < 0.35 * stats_fp32.state_footprint_bytes
+    # Lazy 8-bit updates must slash physical host writes >20x & achieve WAF < 2.0x
+    assert stats_lazy.host_write_bytes < 0.05 * stats_fp32.host_write_bytes
+    assert stats_lazy.changed_elements > 0
+    assert stats_lazy.write_amplification < 2.0

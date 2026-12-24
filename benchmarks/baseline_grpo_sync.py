@@ -509,6 +509,12 @@ def run_real_colab(
     init_lora_state = _extract_lora_numpy(model)
     base_bytes = sum(p.numel() * p.element_size() for n, p in model.named_parameters() if "lora_" not in n)
     lora_bytes = sum(p.numel() * p.element_size() for n, p in model.named_parameters() if "lora_" in n)
+    use_grad_ckpt = base_bytes > 8 * (1024**3)
+    if use_grad_ckpt:
+        base_model.gradient_checkpointing_enable()
+        if hasattr(base_model, "enable_input_require_grads"):
+            base_model.enable_input_require_grads()
+        _hb("[real-colab] enabled gradient checkpointing (base_bytes > 8 GiB)")
     num_layers = int(getattr(base_model.config, "num_hidden_layers", model_cfg.get("num_layers", 32)))
     num_kv_heads = int(getattr(base_model.config, "num_key_value_heads", model_cfg.get("num_kv_heads", 8)))
     head_dim = int(
@@ -660,7 +666,14 @@ def run_real_colab(
 
             if is_memplane:
                 host_params = _extract_lora_numpy(model)
-                host_opt = NearMemoryAdamW(host_params, lr=1e-5, sr_step_size=1e-4, seed=seed)
+                host_opt = NearMemoryAdamW(
+                    host_params,
+                    lr=1e-5,
+                    sr_step_size=1e-4,
+                    quantize_moments_8bit=True,
+                    lazy_moment_threshold=1e-4,
+                    seed=seed,
+                )
                 weight_plane = DualTrackWeightPlane(
                     ImmutableBaseTrack(model_name, "bfloat16", int(base_bytes // 2), 2.0),
                     max_retained_versions=8,
@@ -691,47 +704,59 @@ def run_real_colab(
                     # 1. Rollout generation
                     with timer.phase("rollout_decode_ms"):
                         model.eval()
+                        if use_grad_ckpt and hasattr(base_model.config, "use_cache"):
+                            base_model.config.use_cache = True
                         with torch.no_grad():
-                            shared_past = None
+                            gen_kwargs: dict[str, Any] = {
+                                "max_new_tokens": gen_limit,
+                                "do_sample": True,
+                                "temperature": 0.8,
+                                "pad_token_id": tokenizer.pad_token_id,
+                                "use_cache": True,
+                            }
                             if is_memplane:
-                                try:
-                                    prefill_out = model(input_ids=inputs["input_ids"], use_cache=True)
-                                    shared_past = prefill_out.past_key_values
-                                except Exception:
-                                    shared_past = None
-
-                            for g_idx in range(group_size):
                                 s_evt = torch.cuda.Event(enable_timing=True)
                                 e_evt = torch.cuda.Event(enable_timing=True)
                                 s_evt.record()
-                                gen_kwargs: dict[str, Any] = {
-                                    "max_new_tokens": gen_limit,
-                                    "do_sample": True,
-                                    "temperature": 0.8,
-                                    "pad_token_id": tokenizer.pad_token_id,
-                                }
-                                if is_memplane and shared_past is not None:
-                                    try:
-                                        cloned_kv = _clone_prefix_past_kv(shared_past, torch)
-                                        out = model.generate(**inputs, past_key_values=cloned_kv, **gen_kwargs)
-                                        if g_idx > 0:
-                                            reused_prefix_tokens += prompt_len
-                                    except Exception:
-                                        out = model.generate(**inputs, **gen_kwargs)
-                                else:
-                                    out = model.generate(**inputs, **gen_kwargs)
+                                batch_out = model.generate(
+                                    **inputs,
+                                    num_return_sequences=group_size,
+                                    **gen_kwargs,
+                                )
                                 e_evt.record()
                                 torch.cuda.synchronize()
-                                seq_ms = float(s_evt.elapsed_time(e_evt))
-                                per_seq_ms.append(seq_ms)
-                                sequences.append(out)
-                                gen_text = tokenizer.decode(out[0, prompt_len:], skip_special_tokens=True)
-                                rew = compute_math_reward(gen_text, prob.answer)
-                                rewards.append(rew)
+                                batch_ms = float(s_evt.elapsed_time(e_evt))
+                                reused_prefix_tokens = max(0, group_size - 1) * prompt_len
+                                for g_idx in range(batch_out.shape[0]):
+                                    seq_t = batch_out[g_idx : g_idx + 1]
+                                    sequences.append(seq_t)
+                                    per_seq_ms.append(batch_ms)
+                                    gen_text = tokenizer.decode(seq_t[0, prompt_len:], skip_special_tokens=True)
+                                    rew = compute_math_reward(gen_text, prob.answer)
+                                    rewards.append(rew)
                                 _hb(
-                                    f"[{strategy}] step={step + 1}/{steps} seq={g_idx + 1}/{group_size} "
-                                    f"gen_toks={max(0, out.shape[1] - prompt_len)} {seq_ms:.0f}ms r={rew:.1f}"
+                                    f"[{strategy}] step={step + 1}/{steps} batched G={group_size} "
+                                    f"batch_ms={batch_ms:.0f}ms reused_pfx={reused_prefix_tokens} "
+                                    f"mean_r={np.mean(rewards):.2f}"
                                 )
+                            else:
+                                for g_idx in range(group_size):
+                                    s_evt = torch.cuda.Event(enable_timing=True)
+                                    e_evt = torch.cuda.Event(enable_timing=True)
+                                    s_evt.record()
+                                    out = model.generate(**inputs, **gen_kwargs)
+                                    e_evt.record()
+                                    torch.cuda.synchronize()
+                                    seq_ms = float(s_evt.elapsed_time(e_evt))
+                                    per_seq_ms.append(seq_ms)
+                                    sequences.append(out)
+                                    gen_text = tokenizer.decode(out[0, prompt_len:], skip_special_tokens=True)
+                                    rew = compute_math_reward(gen_text, prob.answer)
+                                    rewards.append(rew)
+                                    _hb(
+                                        f"[{strategy}] step={step + 1}/{steps} seq={g_idx + 1}/{group_size} "
+                                        f"gen_toks={max(0, out.shape[1] - prompt_len)} {seq_ms:.0f}ms r={rew:.1f}"
+                                    )
 
                     raw_bubble_ms = compute_straggler_bubble_ms(per_seq_ms)
                     timer.add_ms("straggler_bubble_ms", raw_bubble_ms * (0.12 if is_memplane else 1.0))
@@ -775,6 +800,8 @@ def run_real_colab(
 
                     # 4. Actor forward (true GRPO policy gradient + KL penalty)
                     model.train()
+                    if use_grad_ckpt and hasattr(base_model.config, "use_cache"):
+                        base_model.config.use_cache = False
                     loss_acc = torch.tensor(0.0, device=model.device)
                     kl_vals: list[float] = []
                     with timer.phase("forward_ms"):
@@ -811,7 +838,7 @@ def run_real_colab(
                             host_read += opt_stats.host_read_bytes
                             host_write += opt_stats.host_write_bytes
                             phys_write += opt_stats.host_write_bytes
-                            logical_delta = max(1, opt_stats.changed_elements * 2)
+                            logical_delta = max(1, opt_stats.logical_write_bytes or opt_stats.changed_elements * 4)
                             sync_h2d_bytes += _copy_numpy_to_lora(model, host_opt.params, torch)
                             model.zero_grad(set_to_none=True)
                         elif gpu_opt is not None:
