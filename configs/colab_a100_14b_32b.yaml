@@ -1,0 +1,36 @@
+# Colab A100 40GB / 80GB + High-RAM preset (primary dense Long-CoT tier)
+gpu_tier: a100_80gb
+model:
+  name: Qwen/Qwen2.5-14B-Instruct
+  fallback_large_name: Qwen/Qwen2.5-32B-Instruct
+  num_params: 14770033664
+  hidden_size: 5120
+  num_layers: 48
+  num_kv_heads: 8
+  head_dim: 128
+  is_moe: false
+  quant_format: int4_awq
+  bytes_per_param: 0.55
+
+workload:
+  algorithm: grpo
+  group_size: 12
+  prompt_len: 768
+  max_gen_len: 8192
+  lora_rank: 32
+  lora_targets: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+memory_tiers:
+  hbm_gb: 80
+  local_dram_gb: 168
+  cxl_emulated_gb: 128
+  cxl_bandwidth_gbps: 32.0
+  cxl_latency_us: 0.4
+  page_size_mb: 2
+
+profiling:
+  steps: 12
+  warmup_steps: 2
+  strategies: ["sync_full", "sync_lora_offload", "memplane_dual_track"]
+  staleness_taus: [0, 1, 2, 4, 8]
+  use_nvml: true

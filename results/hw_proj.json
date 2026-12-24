@@ -1,0 +1,179 @@
+{
+  "baseline_hardware": "A100_PCIe_HostRAM",
+  "hardware_profiles": {
+    "A100_PCIe_HostRAM": {
+      "name": "A100_PCIe_HostRAM",
+      "hbm_bw_gbps": 1555.0,
+      "near_mem_bw_gbps": 120.0,
+      "link_bw_gbps": 25.0,
+      "read_pj_per_bit": 4.0,
+      "write_pj_per_bit": 5.5,
+      "link_pj_per_bit": 14.0,
+      "write_endurance_cycles": null,
+      "capacity_bytes": 274877906944.0,
+      "in_memory_compute_speedup": 1.0
+    },
+    "H100_CXL3_PNM": {
+      "name": "H100_CXL3_PNM",
+      "hbm_bw_gbps": 3350.0,
+      "near_mem_bw_gbps": 512.0,
+      "link_bw_gbps": 64.0,
+      "read_pj_per_bit": 2.8,
+      "write_pj_per_bit": 3.8,
+      "link_pj_per_bit": 7.0,
+      "write_endurance_cycles": null,
+      "capacity_bytes": 1099511627776.0,
+      "in_memory_compute_speedup": 1.35
+    },
+    "HBM4_BaseDie_PIM": {
+      "name": "HBM4_BaseDie_PIM",
+      "hbm_bw_gbps": 6000.0,
+      "near_mem_bw_gbps": 1800.0,
+      "link_bw_gbps": 256.0,
+      "read_pj_per_bit": 1.6,
+      "write_pj_per_bit": 2.4,
+      "link_pj_per_bit": 3.5,
+      "write_endurance_cycles": null,
+      "capacity_bytes": 309237645312.0,
+      "in_memory_compute_speedup": 1.75
+    },
+    "NVM_CIM_ReadMostly": {
+      "name": "NVM_CIM_ReadMostly",
+      "hbm_bw_gbps": 3350.0,
+      "near_mem_bw_gbps": 2400.0,
+      "link_bw_gbps": 64.0,
+      "read_pj_per_bit": 0.45,
+      "write_pj_per_bit": 18.0,
+      "link_pj_per_bit": 7.0,
+      "write_endurance_cycles": 10000000.0,
+      "capacity_bytes": 2199023255552.0,
+      "in_memory_compute_speedup": 2.2
+    }
+  },
+  "projections": {
+    "sync_lora_offload": {
+      "A100_PCIe_HostRAM": {
+        "hardware": "A100_PCIe_HostRAM",
+        "projected_step_ms": 48774.633,
+        "baseline_step_ms": 48774.633,
+        "speedup_vs_baseline_hw": 1.0,
+        "energy_mj_per_step": 6164.975,
+        "energy_breakdown_mj": {
+          "read": 6159.772,
+          "write": 3.251,
+          "link": 1.952
+        },
+        "mean_physical_write_gb_per_step": 0.0649,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "H100_CXL3_PNM": {
+        "hardware": "H100_CXL3_PNM",
+        "projected_step_ms": 19270.911,
+        "baseline_step_ms": 48774.633,
+        "speedup_vs_baseline_hw": 2.531,
+        "energy_mj_per_step": 4315.063,
+        "energy_breakdown_mj": {
+          "read": 4311.84,
+          "write": 2.246,
+          "link": 0.976
+        },
+        "mean_physical_write_gb_per_step": 0.0649,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "HBM4_BaseDie_PIM": {
+        "hardware": "HBM4_BaseDie_PIM",
+        "projected_step_ms": 10409.958,
+        "baseline_step_ms": 48774.633,
+        "speedup_vs_baseline_hw": 4.685,
+        "energy_mj_per_step": 2465.815,
+        "energy_breakdown_mj": {
+          "read": 2463.909,
+          "write": 1.418,
+          "link": 0.488
+        },
+        "mean_physical_write_gb_per_step": 0.0649,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "NVM_CIM_ReadMostly": {
+        "hardware": "NVM_CIM_ReadMostly",
+        "projected_step_ms": 13450.846,
+        "baseline_step_ms": 48774.633,
+        "speedup_vs_baseline_hw": 3.626,
+        "energy_mj_per_step": 704.589,
+        "energy_breakdown_mj": {
+          "read": 692.974,
+          "write": 10.638,
+          "link": 0.976
+        },
+        "mean_physical_write_gb_per_step": 0.0649,
+        "endurance_hours": 1696365.07,
+        "endurance_years": 193.516
+      }
+    },
+    "memplane_dual_track": {
+      "A100_PCIe_HostRAM": {
+        "hardware": "A100_PCIe_HostRAM",
+        "projected_step_ms": 47934.635,
+        "baseline_step_ms": 47934.635,
+        "speedup_vs_baseline_hw": 1.0,
+        "energy_mj_per_step": 6132.465,
+        "energy_breakdown_mj": {
+          "read": 6127.941,
+          "write": 2.572,
+          "link": 1.952
+        },
+        "mean_physical_write_gb_per_step": 0.0183,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "H100_CXL3_PNM": {
+        "hardware": "H100_CXL3_PNM",
+        "projected_step_ms": 18974.909,
+        "baseline_step_ms": 47934.635,
+        "speedup_vs_baseline_hw": 2.526,
+        "energy_mj_per_step": 4292.312,
+        "energy_breakdown_mj": {
+          "read": 4289.558,
+          "write": 1.777,
+          "link": 0.976
+        },
+        "mean_physical_write_gb_per_step": 0.0183,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "HBM4_BaseDie_PIM": {
+        "hardware": "HBM4_BaseDie_PIM",
+        "projected_step_ms": 10272.884,
+        "baseline_step_ms": 47934.635,
+        "speedup_vs_baseline_hw": 4.666,
+        "energy_mj_per_step": 2452.787,
+        "energy_breakdown_mj": {
+          "read": 2451.176,
+          "write": 1.122,
+          "link": 0.488
+        },
+        "mean_physical_write_gb_per_step": 0.0183,
+        "endurance_hours": null,
+        "endurance_years": null
+      },
+      "NVM_CIM_ReadMostly": {
+        "hardware": "NVM_CIM_ReadMostly",
+        "projected_step_ms": 13286.505,
+        "baseline_step_ms": 47934.635,
+        "speedup_vs_baseline_hw": 3.608,
+        "energy_mj_per_step": 698.788,
+        "energy_breakdown_mj": {
+          "read": 689.393,
+          "write": 8.419,
+          "link": 0.976
+        },
+        "mean_physical_write_gb_per_step": 0.0183,
+        "endurance_hours": 5921069.64,
+        "endurance_years": 675.459
+      }
+    }
+  }
+}

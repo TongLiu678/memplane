@@ -1,0 +1,38 @@
+# Colab H100 80GB + High-RAM preset (32B dense & 30B-A3B sparse MoE tier)
+gpu_tier: h100_80gb
+model:
+  name: Qwen/Qwen3-30B-A3B
+  num_params: 30500000000
+  active_params: 3300000000
+  hidden_size: 2048
+  num_layers: 48
+  num_kv_heads: 4
+  head_dim: 128
+  is_moe: true
+  num_experts: 128
+  experts_per_token: 8
+  quant_format: fp8_e4m3
+  bytes_per_param: 1.05
+
+workload:
+  algorithm: grpo
+  group_size: 16
+  prompt_len: 1024
+  max_gen_len: 16384
+  lora_rank: 32
+  lora_targets: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+memory_tiers:
+  hbm_gb: 80
+  local_dram_gb: 196
+  cxl_emulated_gb: 256
+  cxl_bandwidth_gbps: 64.0
+  cxl_latency_us: 0.35
+  page_size_mb: 2
+
+profiling:
+  steps: 12
+  warmup_steps: 2
+  strategies: ["sync_full", "sync_lora_offload", "memplane_dual_track"]
+  staleness_taus: [0, 1, 2, 4, 8]
+  use_nvml: true

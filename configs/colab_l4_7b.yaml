@@ -1,0 +1,35 @@
+# Colab L4 24GB + High-RAM preset (memory-constrained community tier)
+gpu_tier: l4_24gb
+model:
+  name: Qwen/Qwen2.5-7B-Instruct
+  num_params: 7615616512
+  hidden_size: 3584
+  num_layers: 28
+  num_kv_heads: 4
+  head_dim: 128
+  is_moe: false
+  quant_format: int4_awq
+  bytes_per_param: 0.55
+
+workload:
+  algorithm: grpo
+  group_size: 8
+  prompt_len: 512
+  max_gen_len: 4096
+  lora_rank: 16
+  lora_targets: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+memory_tiers:
+  hbm_gb: 24
+  local_dram_gb: 52
+  cxl_emulated_gb: 64
+  cxl_bandwidth_gbps: 24.0
+  cxl_latency_us: 0.45
+  page_size_mb: 2
+
+profiling:
+  steps: 10
+  warmup_steps: 2
+  strategies: ["sync_full", "sync_lora_offload", "memplane_dual_track"]
+  staleness_taus: [0, 1, 2, 4, 8]
+  use_nvml: true

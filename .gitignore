@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Artifacts & traces
+outputs/
+traces/
+*.jsonl
+*.nsys-rep
+*.ncu-rep
+*.pdf
+*.png
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
