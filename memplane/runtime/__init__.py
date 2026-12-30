@@ -1,5 +1,20 @@
-"""Core 4-module MemPlane runtime for memory-centric post-training."""
+"""Core MemPlane runtime for memory-centric post-training and polled compressed tiering."""
 
+from memplane.runtime.async_io_backend import (
+    AsyncIOBackend,
+    DirectPosixPolledBackend,
+    EpochFence,
+    IOCQE,
+    IOErrorCode,
+    IOOpKind,
+    IOSQE,
+    LinuxIoUringPolledBackend,
+    MockedRemotePolledTransportBackend,
+    PosixPreadBackend,
+    SimulatedIoUringBackend,
+    StaleEpochError,
+    probe_io_uring_support,
+)
 from memplane.runtime.async_scheduler import BoundedStalenessScheduler, TrajectoryItem
 from memplane.runtime.near_mem_ops import (
     NearMemoryAdamW,
@@ -8,6 +23,18 @@ from memplane.runtime.near_mem_ops import (
     stochastic_round_inplace,
 )
 from memplane.runtime.paged_pool import PageRole, PageTier, TierConfig, UnifiedPagedStatePool
+from memplane.runtime.variable_bitrate import (
+    FTQ_BITRATE_LEVELS,
+    ExtentDirectoryEntry,
+    ExtentPacker4KiB,
+    RowTileSpec,
+    TwoTierKVCompactor,
+    VariableBitrateTrack,
+    rank_load_skew,
+    snap_to_ftq_bpw,
+    solve_io_aware_bitrates,
+    trellis_decode_roofline,
+)
 from memplane.runtime.weight_plane import (
     DualTrackWeightPlane,
     ImmutableBaseTrack,
@@ -15,17 +42,40 @@ from memplane.runtime.weight_plane import (
 )
 
 __all__ = [
+    "FTQ_BITRATE_LEVELS",
+    "AsyncIOBackend",
     "BoundedStalenessScheduler",
+    "DirectPosixPolledBackend",
     "DualTrackWeightPlane",
+    "EpochFence",
+    "ExtentDirectoryEntry",
+    "ExtentPacker4KiB",
+    "IOCQE",
+    "IOErrorCode",
+    "IOOpKind",
+    "IOSQE",
     "ImmutableBaseTrack",
+    "LinuxIoUringPolledBackend",
+    "MockedRemotePolledTransportBackend",
     "NearMemoryAdamW",
     "PageRole",
     "PageTier",
+    "PosixPreadBackend",
+    "RowTileSpec",
+    "SimulatedIoUringBackend",
+    "StaleEpochError",
     "TierConfig",
     "TrajectoryItem",
+    "TwoTierKVCompactor",
     "UnifiedPagedStatePool",
+    "VariableBitrateTrack",
     "VersionedDeltaHandle",
     "compute_grpo_group_advantages",
+    "probe_io_uring_support",
+    "rank_load_skew",
     "smc_resample_indices",
+    "snap_to_ftq_bpw",
+    "solve_io_aware_bitrates",
     "stochastic_round_inplace",
+    "trellis_decode_roofline",
 ]

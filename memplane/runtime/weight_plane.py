@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -19,9 +20,12 @@ class ImmutableBaseTrack:
     num_params: int
     bytes_per_param: float
     zero_copy_shared: bool = True
+    variable_bitrate_track: Any = None
 
     @property
     def packed_bytes(self) -> int:
+        if self.variable_bitrate_track is not None:
+            return int(self.variable_bitrate_track.total_payload_bytes)
         return int(round(self.num_params * self.bytes_per_param))
 
     @property
